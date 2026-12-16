@@ -123,7 +123,7 @@ function addDocTerm(fieldIdx, docIdx, term, tf) {
  * @param {{rootDir?:string, now?:number|Date}} o now 只影响新鲜度计算（测试可注入）
  * @returns {{root:string, docs:{id:string, title:string, title_source:string, fields:object, freshness:number, age_days:number|null, freshness_source:string, half_life_days:number}[], fields:object, df:Map<string,number>, docCount:number}}
  */
-export function buildIndex({ rootDir, now } = {}) {
+export function buildIndex({ rootDir, now, filter = null } = {}) {
   const lib = rootDir === undefined ? loadAll() : loadAll(rootDir);
   const nowMs = now instanceof Date ? now.getTime() : (Number.isFinite(now) ? Number(now) : Date.now());
   // id → index.md 的一句话，标题退化时拿它顶上（同一 id 只取第一行）
@@ -138,6 +138,8 @@ export function buildIndex({ rootDir, now } = {}) {
   const df = new Map();
 
   for (const e of lib.entries) {
+    // 访问控制过滤必须在建索引前执行：无权读取的条目不能参与打分/命中/主题词统计。
+    if (typeof filter === 'function' && !filter(e)) continue;
     const docIdx = docs.length;
     const id = e.id ?? e.relPath ?? `doc${docIdx}`;
     const f = fieldsOf(e);

@@ -231,3 +231,33 @@ node --test test/
 ## 许可证
 
 MIT，见仓库根目录 `LICENSE`。
+
+## 记忆层次与生命周期（Memory Lifecycle）
+
+```text
+Agent Session → Episodic Events → Candidate Memories → Validation / Consolidation → Long-term Memory → Supersede / Archive
+```
+
+- Episodic Events 保存在 `events/interactions/<day>.jsonl`，写入前经 Redactor 脱敏与工具策略过滤，保留来源引用与原始行哈希；事件不等同于长期记忆，不自动 git commit。
+- Candidate 是草稿/待审核内容；Long-term Memory 是 `entries/` + `index.md` 中经过判断、可复用的条目；Archive 保留历史不等于仍然有效。
+- Supersede 走多文件可恢复事务（writer.lock + WAL/原子写 + 事务日志），崩溃后由 `selfcheck` / `recoverSupersedeTransactions` 恢复。
+- 检索继续保留 BM25、Token Budget、Freshness、Warnings；低置信度/旧条目降低排序权重但不自动消失，不引入向量数据库。
+
+## Scope 与访问控制
+
+- Scope：`user_global`、`agent_private`、`project_shared`、`episodic`、`legacy_unclassified`；旧条目未写 `scope` 时按 `legacy_unclassified` 处理，不自动开放给新 Agent。
+- 可选元数据：`schemaVersion`、`scope`、`ownerAgentId`、`projectId`、`createdBy`、`sourceAdapter`、`sourceSessionId`、`confidence`、`lastVerifiedAt`、`supersededBy`；保留原有五字段兼容。
+- Agent 身份由 `MEMORY_AGENT_ID` 注入，访问策略由 `MEMORY_ACCESS_PROFILE`（内置档位或 JSON）注入；模型工具参数不能改身份。
+- MCP 工具在服务端按访问策略过滤；无权条目不会出现在检索中，`memory_get` 对无权 id 与不存在 id 返回同样的 `found:false`。
+- `MEMORY_ROOT` 必须指向独立私人数据目录；Git 仓库只保存 `engine/` 代码、模板、测试与文档。
+
+## MCP 协议兼容
+
+- 旧版握手：`initialize`（2025-11-25 / 2025-06-18 / 2025-03-26 / 2024-11-05）+ `notifications/initialized`；旧版结果结构保持原样。
+- 现代协议 `2026-07-28`：无握手、`server/discover`、逐请求 `params._meta`、`resultType: "complete"` 与服务信息 `_meta`；现代 `tools/list` 返回 `ttlMs`/`cacheScope`；现代不提供 `ping`（-32601）；缺失/畸形元数据 -32602，不支持版本 -32022，不会静默降级。
+
+## 多 Agent 事件采集
+
+- Adapter 合同：发现来源、增量读取、识别 Session/Agent、稳定事件 ID、来源引用、游标、不完整文件处理；已实现 Pi 与 my-agent 适配器。
+- Redactor/Filter：API Key / Token / Password / Cookie / Authorization / 私钥 / 恢复码等写入前脱敏；默认排除凭据管理工具（可用 `MEMORY_EVENT_EXCLUDE_TOOLS` 配置）；参数与结果分别处理；不采集模型内部 Thinking。
+- Dry-run：`node src/events-collect.mjs --source all --root <临时副本> --dry-run --json` 展示即将写入的已脱敏事件预览（`preview`）。

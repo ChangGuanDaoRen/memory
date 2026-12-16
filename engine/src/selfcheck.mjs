@@ -22,6 +22,7 @@ import {
 } from './writer.mjs';
 import { renderIndexLine, insertIndexLine, indexHasId } from './write-entry.mjs';
 import { parseEntry } from './parse.mjs';
+import { recoverSupersedeTransactions } from './supersede.mjs';
 import { verify } from './verify.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -380,6 +381,7 @@ export function selfcheck(opts = {}) {
     root: rootDir,
     lock: { presentBefore: false, stale: false, owner: null, action: 'none', reclaimed: false },
     txn: { total: 0, pending: 0, committed: 0, aborted: 0, quarantined: 0, replayable: [], details: [] },
+    supersede: { recovered: [], rolledBack: [], unrecoverable: [], errors: [] },
     cleanup: {
       tmp: { scanned: 0, deleted: [], kept: [] },
       versions: { groups: 0, deleted: [], kept: 0, manifestPath: null },
@@ -460,6 +462,23 @@ export function selfcheck(opts = {}) {
 
   // ---------- 3 清理 & 补记（需要锁；抢不到就跳过） ----------
   if (handle) {
+    try {
+      const sup = recoverSupersedeTransactions(rootDir, { now });
+      result.supersede = sup;
+      if (sup.recovered.length) eventLog(rootDir, { event: 'supersede-recovered', at: iso(now()), txns: sup.recovered });
+      if (sup.rolledBack.length) eventLog(rootDir, { event: 'supersede-rolled-back', at: iso(now()), txns: sup.rolledBack });
+      if (sup.unrecoverable.length) {
+        result.status = 'BROKEN';
+        result.reasons.push(`${sup.unrecoverable.length} 个 supersede 事务状态无法自动判定（已标记 unrecoverable，等待人工核对）：${sup.unrecoverable.map((x) => x.txnId).join('、')}`);
+      }
+      for (const e of sup.errors) {
+        if (result.status === 'OK') result.status = 'DEGRADED';
+        result.reasons.push(`supersede 事务恢复出错：${e.txnId ?? e.file ?? '?'} → ${e.error}`);
+      }
+    } catch (err) {
+      result.status = result.status === 'BROKEN' ? 'BROKEN' : 'DEGRADED';
+      result.reasons.push(`supersede 事务恢复异常：${err.message}`);
+    }
     try {
       result.cleanup.tmp = cleanupTmpFiles(rootDir, { now });
       if (result.cleanup.tmp.deleted.length) {
@@ -575,6 +594,8 @@ export function formatSelfcheck(r, opts = {}) {
   L.push(`4) versions 保留：${v.groups} 组，删 ${v.deleted.length} 个，留 ${v.kept} 个` +
     (v.manifestPath ? `；账本 ${path.basename(v.manifestPath)}` : ''));
   const pi = c.pendingIndex ?? { processed: 0, resolved: [], orphans: [], errors: [] };
+  const sup = r.supersede ?? { recovered: [], rolledBack: [], unrecoverable: [], errors: [] };
+  L.push(`4b) supersede 事务：恢复完成 ${sup.recovered.length} / 回滚 ${sup.rolledBack.length} / 无法判定 ${sup.unrecoverable.length} / 错误 ${sup.errors.length}`);
   L.push(`5) 索引补记：pending ${pi.processed} 条 → 补上 ${pi.resolved.length} / 孤儿 ${pi.orphans.length} / 失败 ${pi.errors.length}` +
     (pi.skipped ? '（锁被占用，已跳过）' : ''));
   for (const x of pi.orphans) L.push(`     孤儿 ${x.entryId}（${x.entryPath}）：${x.reason}`);

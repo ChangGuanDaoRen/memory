@@ -108,6 +108,7 @@ export function writeMemoryEntry(o = {}) {
     gitPath,
     gitEnv,
     gitLog,
+    lockHandle = null,
   } = o;
 
   if (!entry || typeof entry !== 'object') throw new WriterError('BAD_ARGS', 'writeMemoryEntry 缺少 entry');
@@ -137,7 +138,8 @@ export function writeMemoryEntry(o = {}) {
     });
   }
 
-  const lock = acquireLock(p.root, { reason, now, staleMs, heartbeatMs, autoHeartbeat: false });
+  const ownsLock = lockHandle == null;
+  const lock = lockHandle ?? acquireLock(p.root, { reason, now, staleMs, heartbeatMs, autoHeartbeat: false });
 
   let entryHash = null;
   let entryWritten = false;
@@ -231,8 +233,8 @@ export function writeMemoryEntry(o = {}) {
     };
     return result;
   } finally {
-    lock.release();
-    // 锁已释放再做 git 操作；任何 git 问题都不影响已成功的写入
+    // 调用方已持有锁（多文件事务）时不擅自释放；只有自己拿的锁才在这里释放。
+    if (ownsLock) lock.release();
     if (result) {
       attachGitCommit(result, { root: p.root, id, enable: gitCommit, gitPath, env: gitEnv, log: gitLog });
     }

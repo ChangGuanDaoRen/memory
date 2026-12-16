@@ -13,10 +13,14 @@ export const DEFAULT_ROOT = process.env.MEMORY_ROOT?.trim() || path.join(os.home
 const META_KEYS = new Set([
   '日期', '来源', '标签', '类型', '为什么记', '标题', '正文',
   '层', '归属', '重要度', '状态', '替代', '备注',
+  // 可选扩展元数据（schema v2）：旧条目没有这些字段时保持兼容
+  'scope', 'ownerAgentId', 'projectId', 'createdBy', 'sourceAdapter', 'sourceSessionId',
+  'confidence', 'lastVerifiedAt', 'supersededBy', 'schemaVersion', 'schema_version',
 ]);
 
 const HEADER_RE = /^#\s+(.+?)\s*$/;
-const META_RE = /^([^\s：:]{1,12})[：:]\s*(.*)$/;
+// 元数据键长度放宽到 32，容纳 ownerAgentId / sourceSessionId 这类可选英文键
+const META_RE = /^([^\s：:]{1,32})[：:]\s*(.*)$/;
 const ID_RE = /^\d{8}-\d{3}$/;
 const INDEX_LINE_RE = /^-\s+(\d{4}-\d{2}-\d{2})\s+(\S+)\s*\|\s*(.*)$/;
 
@@ -94,6 +98,24 @@ export function parseEntry(text, opts = {}) {
   const source = extras['来源'] ?? null;
   const why = extras['为什么记'] ?? null;
 
+  const meta = {
+    scope: nz(extras.scope),
+    ownerAgentId: nz(extras.ownerAgentId),
+    projectId: nz(extras.projectId),
+    createdBy: nz(extras.createdBy),
+    sourceAdapter: nz(extras.sourceAdapter),
+    sourceSessionId: nz(extras.sourceSessionId),
+    confidence: nz(extras.confidence) === null ? null : Number(extras.confidence),
+    lastVerifiedAt: nz(extras.lastVerifiedAt),
+    supersededBy: nz(extras.supersededBy),
+    schemaVersion: (() => {
+      const raw = nz(extras.schemaVersion ?? extras.schema_version);
+      if (raw === null) return 1;
+      const n = Number(raw);
+      return Number.isInteger(n) && n > 0 ? n : 1;
+    })(),
+  };
+
   const entry = {
     id: headerId,
     headerId,
@@ -104,6 +126,17 @@ export function parseEntry(text, opts = {}) {
     why,
     date,
     extras,
+    metadata: meta,
+    scope: meta.scope,
+    ownerAgentId: meta.ownerAgentId,
+    projectId: meta.projectId,
+    createdBy: meta.createdBy,
+    sourceAdapter: meta.sourceAdapter,
+    sourceSessionId: meta.sourceSessionId,
+    confidence: Number.isFinite(meta.confidence) ? meta.confidence : null,
+    lastVerifiedAt: meta.lastVerifiedAt,
+    supersededBy: meta.supersededBy,
+    schemaVersion: meta.schemaVersion,
     file: opts.file ?? null,
     relPath: opts.relPath ?? null,
     raw: src,

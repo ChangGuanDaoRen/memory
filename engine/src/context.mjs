@@ -240,10 +240,11 @@ function matchesScope(entry, id, scope) {
  *   正文永远取条目文件原文，不因这个回退而变。
  * @returns {{schema_version:string, request:object, context_summary:string, memories:object[], warnings:string[], omitted:{count:number, reason:string|null}}}
  */
-export function getContext({ rootDir, task, budget = DEFAULT_BUDGET, scope, minScore = null, topK = null, now } = {}) {
+export function getContext({ rootDir, task, budget = DEFAULT_BUDGET, scope, minScore = null, topK = null, now, filter = null } = {}) {
   const root = rootDir;
   const nowMs = now instanceof Date ? now.getTime() : (Number.isFinite(now) ? Number(now) : Date.now());
-  const index = buildIndex({ rootDir: root, now: nowMs });
+  // filter(entry) 是服务端访问策略；在建索引与取正文前都生效，避免越权条目影响分数或泄露内容。
+  const index = buildIndex({ rootDir: root, now: nowMs, filter });
   const lib = loadAll(root);
 
   // id → 条目（同 id 多条时取第一条，与 verify 的重复 ID 报告互为参照）
@@ -269,6 +270,8 @@ export function getContext({ rootDir, task, budget = DEFAULT_BUDGET, scope, minS
   const candidates = [];
   for (const r of hits) {
     const entry = byId.get(r.id) ?? null;
+    if (!entry) continue;
+    if (typeof filter === 'function' && !filter(entry)) continue;
     if (!matchesScope(entry, r.id, scope)) continue;
     candidates.push(toMemory(r, entry, oneLineById.get(r.id) ?? null, topicTerms));
   }

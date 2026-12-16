@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile, hashOfFile, sha256, writeJsonAtomic, appendJsonl, ENGINE_DIR } from './writer.mjs';
+import { redactText, redactStructured, normalizePolicy, envPolicyFromEnv } from './events/redactor.mjs';
+import { normalizeEvent, filterEventByPolicy } from './events/normalizer.mjs';
 
 export const DEFAULT_AGENT_DIR = process.env.MEMORY_AGENT_DIR?.trim() || path.join(os.homedir(), '.pi', 'agent');
 export const EVENTS_SUBDIR = 'events/interactions';
@@ -106,7 +108,7 @@ export function countLines(buf) {
  *   nextLine 是「可以安全认为已处理完」的最后一行下标；-1 表示一行都没处理。
  *   有工具调用还没看到结果时，游标会停在那个调用之前，下次重扫（event_id 保证幂等）。
  */
-export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.now(), staleMs = 10 * 60_000 } = {}) {
+export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.now(), staleMs = 10 * 60_000, policy = envPolicyFromEnv() } = {}) {
   const rel = relFile ?? file;
   const buf = fs.readFileSync(file, 'utf8');
   const rawParts = buf.split('\n');
@@ -201,6 +203,8 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
     if (m.role === 'user') {
       const { text, images } = blocksInfo(m.content);
       if (!text && !images) { skip('user_empty'); continue; }
+      const rawContent = cut(text || `[图片 ${images} 张]`, CONTENT_CAP);
+      const redactedUser = redactText(rawContent, policy.extraSecrets ?? []);
       events.push({
         event_id: evtId(i),
         ts: iso(j.timestamp ?? m.timestamp),
@@ -208,8 +212,8 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
         session_id: sid,
         kind: 'user_message',
         role: 'user',
-        content: cut(text || `[图片 ${images} 张]`, CONTENT_CAP),
-        meta: { images, blocks: blockTypes(m.content) },
+        content: redactedUser.value,
+        meta: { images, blocks: blockTypes(m.content), ...(redactedUser.changed ? { redacted: true } : {}) },
       });
       continue;
     }
@@ -224,13 +228,15 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
       for (let k = 0; k < toolBlocks.length; k += 1) {
         const b = toolBlocks[k];
         const args = b.arguments ?? {};
+        const argsRedacted = redactStructured(args, policy.extraSecrets ?? []);
         calls.set(b.id, {
           line: i,
           blockIndex: k,
           name: b.name ?? null,
           ts: iso(j.timestamp),
           sessionId: sid,
-          argsText: cut(safeJson(args), ARGS_CAP),
+          argsText: cut(safeJson(argsRedacted.value), ARGS_CAP),
+          redactionFields: argsRedacted.changedFields,
           argsError: b.argumentsError ?? null,
           src: srcOf(i),
           eventId: toolBlocks.length > 1 ? evtId(i, `_c${k}`) : evtId(i),
@@ -238,6 +244,7 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
       }
       if (m.stopReason === 'stop') {
         if (!text) { skip('assistant_no_text'); continue; }
+        const redactedAssistant = redactText(cut(text, CONTENT_CAP), policy.extraSecrets ?? []);
         events.push({
           event_id: evtId(i),
           ts: iso(j.timestamp),
@@ -245,13 +252,14 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
           session_id: sid,
           kind: 'assistant_final',
           role: 'assistant',
-          content: cut(text, CONTENT_CAP),
+          content: redactedAssistant.value,
           meta: {
             model: m.model ?? null,
             provider: m.provider ?? null,
             thinking_blocks: (Array.isArray(m.content) ? m.content : []).filter((b) => b && b.type === 'thinking').length,
             duration_ms: m.durationMs ?? null,
             stop_reason: m.stopReason,
+            ...(redactedAssistant.changed ? { redacted: true } : {}),
           },
         });
       }
@@ -262,7 +270,8 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
       const draft = m.toolCallId ? calls.get(m.toolCallId) : null;
       if (!draft) { orphanResults.add(m.toolCallId ?? '?'); skip('tool_result_without_call'); continue; }
       calls.delete(m.toolCallId);
-      const text = blocksInfo(m.content).text;
+      const textRaw = blocksInfo(m.content).text;
+      const textRedacted = redactText(textRaw, policy.extraSecrets ?? []);
       const isError = m.isError === true;
       events.push({
         event_id: draft.eventId,
@@ -279,10 +288,11 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
           duration_ms: m.durationMs ?? null,
           result_line: i,
           result_sha256: sha256(rawParts[i]),
-          result_bytes: Buffer.byteLength(text ?? '', 'utf8'),
-          result_excerpt: cut(text, EXCERPT),
+          result_bytes: Buffer.byteLength(textRaw ?? '', 'utf8'),
+          result_excerpt: cut(textRedacted.value, EXCERPT),
           args_error: draft.argsError,
-          nothing_to_report: text ? undefined : true,
+          nothing_to_report: textRaw ? undefined : true,
+          ...((textRedacted.changed || (draft.redactionFields?.length ?? 0) > 0) ? { redacted: true } : {}),
         },
       });
       continue;
@@ -314,9 +324,20 @@ export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.n
   for (const c of calls.values()) safeLine = Math.min(safeLine, c.line - 1);
   if (stats.partialTail) safeLine = Math.min(safeLine, total - 2);
 
-  const kept = events.filter((e) => e.source.line <= safeLine).sort((a, b) => a.source.line - b.source.line);
+  const normalizedPolicy = normalizePolicy(policy);
+  const filtered = [];
+  for (const rawEvent of events) {
+    const filteredEvent = filterEventByPolicy(rawEvent, normalizedPolicy);
+    if (!filteredEvent) {
+      const why = rawEvent.kind?.startsWith('tool_') ? `tool_excluded:${rawEvent.meta?.tool ?? '?'}` : 'policy_excluded';
+      skip(why);
+      continue;
+    }
+    filtered.push(normalizeEvent(filteredEvent, { adapter: 'pi', agentId: 'pi', policy: normalizedPolicy }));
+  }
+  const kept = filtered.filter((e) => e.source.line <= safeLine).sort((a, b) => a.source.line - b.source.line);
   for (const e of kept) stats.emitted[e.kind] = (stats.emitted[e.kind] || 0) + 1;
-  const deferred = events.length - kept.length;
+  const deferred = filtered.length - kept.length;
   if (deferred) stats.skipped.deferred_until_result = deferred;
   stats.pendingToolCalls = calls.size;
   if (orphanResults.size) stats.skipped.orphan_tool_results = orphanResults.size;
@@ -523,7 +544,14 @@ export function collect({ rootDir, sessionsDir, workersDir, dryRun = false, now 
     plan.push({ source: s, rescan, fromLine, result: r });
   }
 
-  if (dryRun) return { ...report, written: 0, cursorLines: 0, dryRun: true };
+  if (dryRun) {
+    // Dry-run 展示本轮将写入的（已脱敏）事件与策略过滤结果，供审阅后再决定是否真写。
+    const preview = [];
+    for (const p of plan) for (const e of p.result.events) {
+      if (preview.length < 500) preview.push(e);
+    }
+    return { ...report, written: 0, cursorLines: 0, dryRun: true, preview };
+  }
 
   // 1) 先落事件（按天分片，event_id 去重）
   const byDay = new Map();
