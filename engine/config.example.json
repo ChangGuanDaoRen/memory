@@ -1,0 +1,8 @@
+{
+  "consolidate": {
+    "provider": "your-provider",
+    "model": "your-model",
+    "temperature": 0.2,
+    "timeoutMs": 120000
+  }
+}

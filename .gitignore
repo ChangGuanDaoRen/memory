@@ -1,0 +1,9 @@
+# 本地运行数据（不提交）
+memory-data/
+.engine/
+.drafts/
+reports/
+node_modules/
+*.log
+*.tmp-*
+*.lock/

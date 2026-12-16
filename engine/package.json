@@ -1,0 +1,19 @@
+{
+  "name": "memory-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "本地长期记忆库引擎：解析、完整性检查、事务化写入、检索与 MCP 服务（零依赖）",
+  "license": "MIT",
+  "scripts": {
+    "verify": "node src/verify.mjs",
+    "selfcheck": "node src/selfcheck.mjs",
+    "events": "node src/events.mjs",
+    "events:dry": "node src/events.mjs --dry-run",
+    "test": "node --test test/",
+    "consolidate": "node src/consolidate-run.mjs",
+    "consolidate:dry": "node src/consolidate-run.mjs --no-draft",
+    "apply": "node src/apply-draft.mjs",
+    "apply:dry": "node src/apply-draft.mjs"
+  }
+}
