@@ -6,9 +6,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { collectEvents } from '../src/events/collector.mjs';
 import { getAdapter, ADAPTER_LIST } from '../src/events/adapters/index.mjs';
-import { redactText, redactStructured, toolExcluded, normalizePolicy } from '../src/events/redactor.mjs';
+import { redactText, redactStructured, toolExcluded, normalizePolicy, DEFAULT_POLICY, envPolicyFromEnv } from '../src/events/redactor.mjs';
+import { pruneEvents } from '../src/events/collector.mjs';
 import { sha256 } from '../src/writer.mjs';
 import { eventsFileFor } from '../src/events.mjs';
+
+const CAPTURE_ALL = {
+  captureUserMessages: true,
+  captureAssistantFinal: true,
+  captureToolCalls: true,
+  includeToolArgs: true,
+  includeToolResults: true,
+};
 
 const SECRETS = [
   'sk-supersecretkey1234567890',
@@ -86,6 +95,7 @@ test('Pi Adapter + 脱敏端到端：事件文件/预览/日志不含秘密；�
     adapters: [pi],
     adapterOptions: { sessionsDir: path.join(base, 'pi', 'sessions'), workersDir: null },
     dryRun: true,
+    policy: CAPTURE_ALL,
   });
   assert.equal(dry.dryRun, true);
   assert.equal(dry.written, 0);
@@ -99,6 +109,7 @@ test('Pi Adapter + 脱敏端到端：事件文件/预览/日志不含秘密；�
     rootDir: root,
     adapters: [pi],
     adapterOptions: { sessionsDir: path.join(base, 'pi', 'sessions'), workersDir: null },
+    policy: CAPTURE_ALL,
   });
   assert.equal(real.ok, true);
   assert.ok(real.written > 0);
@@ -119,6 +130,7 @@ test('Pi Adapter + 脱敏端到端：事件文件/预览/日志不含秘密；�
   const again = collectEvents({
     rootDir: root, adapters: [pi],
     adapterOptions: { sessionsDir: path.join(base, 'pi', 'sessions'), workersDir: null },
+    policy: CAPTURE_ALL,
   });
   assert.equal(again.written, 0);
   assert.equal(again.events, 0);
@@ -154,7 +166,7 @@ test('my-agent Adapter：读取 my-agent 会话 JSONL，识别 Session/Agent，�
   assert.equal(sources.length, 1);
   assert.equal(sources[0].agentId, 'm-test');
   assert.equal(sources[0].sessionId, 's-test');
-  const r = adapter.extract({ source: sources[0] });
+  const r = adapter.extract({ source: sources[0], policy: CAPTURE_ALL });
   assert.equal(r.stats.partialTail, true, '末行半截应标记 partialTail');
   assert.ok(r.events.some((e) => e.kind === 'user_message' && e.session_id === 's-test'));
   const tool = r.events.find((e) => e.kind === 'tool_call' && e.meta.tool === 'bash');
@@ -166,11 +178,11 @@ test('my-agent Adapter：读取 my-agent 会话 JSONL，识别 Session/Agent，�
 
   const root = path.join(base, 'mem');
   fs.mkdirSync(root, { recursive: true });
-  const dry = collectEvents({ rootDir: root, adapters: [adapter], adapterOptions: { myAgentHome: home }, dryRun: true });
+  const dry = collectEvents({ rootDir: root, adapters: [adapter], adapterOptions: { myAgentHome: home }, dryRun: true, policy: CAPTURE_ALL });
   assert.equal(dry.dryRun, true);
   assert.ok(dry.preview.some((e) => e.source_adapter === 'my-agent'));
   assert.ok(dry.preview.some((e) => e.agent_id === 'm-test'));
-  const real = collectEvents({ rootDir: root, adapters: [adapter], adapterOptions: { myAgentHome: home } });
+  const real = collectEvents({ rootDir: root, adapters: [adapter], adapterOptions: { myAgentHome: home }, policy: CAPTURE_ALL });
   assert.equal(real.ok, true);
   assert.ok(real.written >= 2);
   const text = fs.readFileSync(eventsFileFor(root, '2026-12-16'), 'utf8');
@@ -178,8 +190,100 @@ test('my-agent Adapter：读取 my-agent 会话 JSONL，识别 Session/Agent，�
   assert.match(text, /my-agent 用户消息/);
   // 补全半截行后增量采集只采新行
   fs.writeFileSync(file, lines.slice(0, -1).concat(JSON.stringify({ at: ts, role: 'user', text: '补全的消息' })).join('\n') + '\n', 'utf8');
-  const second = collectEvents({ rootDir: root, adapters: [adapter], adapterOptions: { myAgentHome: home } });
+  const second = collectEvents({ rootDir: root, adapters: [adapter], adapterOptions: { myAgentHome: home }, policy: CAPTURE_ALL });
   assert.equal(second.ok, true);
   assert.ok(second.events >= 1);
   fs.rmSync(base, { recursive: true, force: true });
+});
+
+
+test('默认最小化与独立开关：各内容类型互不影响，envPolicyFromEnv 逐类启用', () => {
+  for (const key of ['captureUserMessages', 'captureAssistantFinal', 'captureToolCalls', 'includeToolArgs', 'includeToolResults']) {
+    assert.equal(DEFAULT_POLICY[key], false, `${key} 默认应关闭`);
+  }
+  const p = envPolicyFromEnv({
+    MEMORY_EVENT_CAPTURE_USER: '1',
+    MEMORY_EVENT_CAPTURE_ASSISTANT: '0',
+    MEMORY_EVENT_CAPTURE_TOOLS: '1',
+    MEMORY_EVENT_TOOL_ARGS: '0',
+    MEMORY_EVENT_TOOL_RESULTS: '1',
+  });
+  assert.equal(p.captureUserMessages, true);
+  assert.equal(p.captureAssistantFinal, false);
+  assert.equal(p.captureToolCalls, true);
+  assert.equal(p.includeToolArgs, false);
+  assert.equal(p.includeToolResults, true);
+});
+
+test('Access Profile collectEvents 门禁：关闭时 collector 不产出事件也不写盘', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-gate-'));
+  const sessions = path.join(base, 'sessions', '--proj--');
+  fs.mkdirSync(sessions, { recursive: true });
+  const root = path.join(base, 'mem'); fs.mkdirSync(root, { recursive: true });
+  const ts = '2026-12-16T10:00:00.000Z';
+  fs.writeFileSync(path.join(sessions, 's1.jsonl'), [
+    JSON.stringify({ type: 'session', version: 3, id: 's1', timestamp: ts }),
+    JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }),
+  ].join('\n') + '\n');
+  const pi = getAdapter('pi');
+  const opts = { rootDir: root, adapters: [pi], adapterOptions: { sessionsDir: path.join(base, 'sessions'), workersDir: null }, policy: CAPTURE_ALL };
+  const disabled = collectEvents({ ...opts, accessProfile: { name: 'readonly', agentId: 'a', collectEvents: false } });
+  assert.equal(disabled.disabled, true);
+  assert.equal(disabled.reason, 'COLLECT_EVENTS_DISABLED');
+  assert.equal(disabled.events, 0);
+  assert.equal(disabled.written, 0);
+  assert.equal(fs.existsSync(path.join(root, 'events')), false, '门禁关闭时不能创建事件目录/写入事件');
+  const allowed = collectEvents({ ...opts, accessProfile: { name: 'my-agent', agentId: 'a', collectEvents: true } });
+  assert.equal(allowed.ok, true);
+  assert.ok(allowed.written > 0);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('最小化默认策略下 collector 不采集任何内容，工具参数/结果分别可关', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-policy-'));
+  const sessions = path.join(base, 'sessions', '--proj--');
+  fs.mkdirSync(sessions, { recursive: true });
+  const root = path.join(base, 'mem'); fs.mkdirSync(root, { recursive: true });
+  const ts = '2026-12-16T10:00:00.000Z';
+  fs.writeFileSync(path.join(sessions, 's1.jsonl'), [
+    JSON.stringify({ type: 'session', version: 3, id: 's1', timestamp: ts }),
+    JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: 'user text' }] } }),
+    JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls', password: 'hunter2-password' } }] } }),
+    JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'result token=ghp_supersecrettoken1234567890' }], isError: false } }),
+    JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'assistant final' }] } }),
+  ].join('\n') + '\n');
+  const pi = getAdapter('pi');
+  const baseOpts = { rootDir: root, adapters: [pi], adapterOptions: { sessionsDir: path.join(base, 'sessions'), workersDir: null }, accessProfile: { name: 'a', collectEvents: true } };
+  const none = collectEvents({ ...baseOpts, dryRun: true });
+  assert.equal(none.events, 0, '默认关掉全部内容类型时不应产出事件');
+  const noArgs = collectEvents({ ...baseOpts, dryRun: true, policy: { captureUserMessages: true, captureAssistantFinal: false, captureToolCalls: true, includeToolArgs: false, includeToolResults: true } });
+  assert.deepEqual(none.events, 0);
+  assert.ok(noArgs.preview.some((e) => e.kind === 'user_message'));
+  assert.equal(noArgs.preview.some((e) => e.kind === 'assistant_final'), false, '关闭助手回复不应影响用户消息/工具');
+  const tool = noArgs.preview.find((e) => e.kind === 'tool_call');
+  assert.ok(tool);
+  assert.equal(tool.meta.arguments_omitted, true);
+  const flat = JSON.stringify(noArgs.preview);
+  assert.equal(flat.includes('hunter2-password'), false);
+  assert.equal(flat.includes('ghp_supersecrettoken1234567890'), false);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('事件保留期清理：默认 dry-run 不删，显式删除只删过期事件文件', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-prune-'));
+  const dir = path.join(root, 'events', 'interactions'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '2026-01-01.jsonl'), 'old\n');
+  fs.writeFileSync(path.join(dir, '2026-12-16.jsonl'), 'new\n');
+  fs.writeFileSync(path.join(root, 'index.md'), 'keep\n');
+  const now = Date.parse('2026-12-17T00:00:00.000Z');
+  const dry = pruneEvents({ rootDir: root, retentionDays: 30, now });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.expired, 1);
+  assert.ok(fs.existsSync(path.join(dir, '2026-01-01.jsonl')));
+  const real = pruneEvents({ rootDir: root, retentionDays: 30, now, dryRun: false });
+  assert.equal(real.expired, 1);
+  assert.equal(fs.existsSync(path.join(dir, '2026-01-01.jsonl')), false);
+  assert.ok(fs.existsSync(path.join(dir, '2026-12-16.jsonl')));
+  assert.ok(fs.existsSync(path.join(root, 'index.md')));
+  fs.rmSync(root, { recursive: true, force: true });
 });

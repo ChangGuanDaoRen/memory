@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile, hashOfFile, sha256, writeJsonAtomic, appendJsonl, ENGINE_DIR } from './writer.mjs';
-import { redactText, redactStructured, normalizePolicy, envPolicyFromEnv } from './events/redactor.mjs';
+import { redactText, redactStructured, normalizePolicy, envPolicyFromEnv, LEGACY_EXTRACT_POLICY } from './events/redactor.mjs';
 import { normalizeEvent, filterEventByPolicy } from './events/normalizer.mjs';
 
 export const DEFAULT_AGENT_DIR = process.env.MEMORY_AGENT_DIR?.trim() || path.join(os.homedir(), '.pi', 'agent');
@@ -53,7 +53,7 @@ function walkJsonl(dir, out = []) {
 /**
  * 列出可采来源。目录不存在不报错（本机可能只有其中一个）。
  * rel 以 sessionsDir / workersDir 的共同父目录为基准，形如
- *   sessions/--project--/2026-...jsonl
+ *   sessions/--C--brain-core--/2026-...jsonl
  *   sessions-workers/20261129-a1-0786f4.jsonl
  */
 export function scanSources({ sessionsDir, workersDir } = {}) {
@@ -108,7 +108,7 @@ export function countLines(buf) {
  *   nextLine 是「可以安全认为已处理完」的最后一行下标；-1 表示一行都没处理。
  *   有工具调用还没看到结果时，游标会停在那个调用之前，下次重扫（event_id 保证幂等）。
  */
-export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.now(), staleMs = 10 * 60_000, policy = envPolicyFromEnv() } = {}) {
+export function extractEvents({ file, fromLine = 0, relFile = null, now = Date.now(), staleMs = 10 * 60_000, policy = LEGACY_EXTRACT_POLICY } = {}) {
   const rel = relFile ?? file;
   const buf = fs.readFileSync(file, 'utf8');
   const rawParts = buf.split('\n');

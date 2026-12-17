@@ -59,6 +59,7 @@ export function normalizeEvent(event, { adapter = '', agentId = null, policy = n
 export function filterEventByPolicy(event, policy = normalizePolicy()) {
   if (!event || typeof event !== 'object') return null;
   const p = policy.excludeTools ? policy : normalizePolicy(policy);
+  if (event.kind === 'session_meta' && p.captureSessionMeta !== true) return null;
   if (event.kind === 'user_message' && p.captureUserMessages === false) return null;
   if (event.kind === 'assistant_final' && p.captureAssistantFinal === false) return null;
   if (String(event.kind ?? '').startsWith('tool_')) {

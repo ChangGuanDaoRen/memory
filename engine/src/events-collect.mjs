@@ -2,7 +2,8 @@
 // events-collect.mjs — 多 Agent 事件采集 CLI（Pi / my-agent；其他 Host 按 adapter 合同扩展）
 // 默认只允许 dry-run；写真实库需要 --allow-real。事件写入不自动 git commit。
 import path from 'node:path';
-import { collectEvents } from './events/collector.mjs';
+import { collectEvents, pruneEvents } from './events/collector.mjs';
+import { loadAccessProfile, canCollectEvents } from './access.mjs';
 import { ADAPTERS, ADAPTER_LIST } from './events/adapters/index.mjs';
 import { envPolicyFromEnv } from './events/redactor.mjs';
 import { REAL_ROOT } from './events.mjs';
@@ -19,6 +20,8 @@ function parseArgs(argv) {
     else if (a === '--my-agent-home') o.myAgentHome = argv[++i];
     else if (a === '--pi-sessions') o.sessionsDir = argv[++i];
     else if (a === '--pi-workers') o.workersDir = argv[++i];
+    else if (a === '--prune') o.prune = true;
+    else if (a === '--retention-days') o.retentionDays = argv[++i];
   }
   return o;
 }
@@ -38,12 +41,30 @@ export function main(argv = process.argv.slice(2), opts = {}) {
   if (a.myAgentHome) adapterOptions.myAgentHome = a.myAgentHome;
   if (a.sessionsDir) adapterOptions.sessionsDir = a.sessionsDir;
   if (a.workersDir !== undefined) adapterOptions.workersDir = a.workersDir;
+  const accessProfile = loadAccessProfile();
+  if (a.prune) {
+    const retention = a.retentionDays ?? process.env.MEMORY_EVENT_RETENTION_DAYS;
+    const pruneResult = pruneEvents({ rootDir, retentionDays: retention, dryRun: a.dryRun ?? true });
+    if (a.json) console.log(JSON.stringify(pruneResult, null, 2));
+    else console.log(`保留期清理 ${pruneResult.dryRun ? '（DRY-RUN）' : ''}：截止 ${pruneResult.cutoffDay}，过期 ${pruneResult.expired} 个文件`);
+    return pruneResult;
+  }
+  if (!canCollectEvents(accessProfile)) {
+    const disabled = {
+      ok: true, disabled: true, reason: 'COLLECT_EVENTS_DISABLED', written: 0, events: 0,
+      access: { agentId: accessProfile?.agentId ?? '', profile: accessProfile?.name ?? 'unknown', collectEvents: false },
+    };
+    if (a.json) console.log(JSON.stringify(disabled, null, 2));
+    else console.log('事件采集已禁用：MEMORY_ACCESS_PROFILE.collectEvents=false');
+    return disabled;
+  }
   const res = collectEvents({
     rootDir,
     adapters,
     adapterOptions,
     dryRun: a.dryRun ?? false,
     policy: envPolicyFromEnv(),
+    accessProfile,
   });
   if (a.json) {
     console.log(JSON.stringify(res, null, 2));

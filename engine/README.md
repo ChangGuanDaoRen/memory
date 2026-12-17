@@ -261,3 +261,17 @@ Agent Session → Episodic Events → Candidate Memories → Validation / Consol
 - Adapter 合同：发现来源、增量读取、识别 Session/Agent、稳定事件 ID、来源引用、游标、不完整文件处理；已实现 Pi 与 my-agent 适配器。
 - Redactor/Filter：API Key / Token / Password / Cookie / Authorization / 私钥 / 恢复码等写入前脱敏；默认排除凭据管理工具（可用 `MEMORY_EVENT_EXCLUDE_TOOLS` 配置）；参数与结果分别处理；不采集模型内部 Thinking。
 - Dry-run：`node src/events-collect.mjs --source all --root <临时副本> --dry-run --json` 展示即将写入的已脱敏事件预览（`preview`）。
+
+## 事件采集门禁与最小化策略（2026-12-17）
+
+- **Access Profile 门禁**：`collectEvents()` 与 `events-collect.mjs` 都会读取 `MEMORY_AGENT_ID` / `MEMORY_ACCESS_PROFILE`；`collectEvents=false`（如 `readonly`、`agent-default`、`deny-all`）时返回 `disabled:true` / `COLLECT_EVENTS_DISABLED`，不扫描、不写事件、不推进游标。
+- **默认最小化**：`DEFAULT_POLICY` 默认关闭全部内容类型（`captureSessionMeta`、`captureUserMessages`、`captureAssistantFinal`、`captureToolCalls`、`includeToolArgs`、`includeToolResults` 均为 `false`）；只保留工具名排除规则（凭据类工具、`memory_add`、`memory_supersede`）。内容提示、助手最终回复、工具调用、工具参数、工具结果互不影响，逐类独立开启：
+  - `MEMORY_EVENT_CAPTURE_SESSION_META=1`
+  - `MEMORY_EVENT_CAPTURE_USER=1`
+  - `MEMORY_EVENT_CAPTURE_ASSISTANT=1`
+  - `MEMORY_EVENT_CAPTURE_TOOLS=1`
+  - `MEMORY_EVENT_TOOL_ARGS=1`
+  - `MEMORY_EVENT_TOOL_RESULTS=1`
+- **脱敏**：工具参数/结果按结构化字段脱敏（token/password/cookie/vault 等整值替换，字符串走正则脱敏），保留 `redaction.fields` 与 `original_sha256`；来源行哈希始终基于未脱敏原行。
+- **保留期与删除**：`MEMORY_EVENT_RETENTION_DAYS` 提供默认保留天数；`node src/events-collect.mjs --prune --retention-days N --dry-run` 预览将删除的过期事件文件，显式去掉 `--dry-run` 并满足真实库保护（或 `--allow-real`）才真正删除；只删 `events/interactions/YYYY-MM-DD.jsonl` 中日期早于截止日的文件，不触碰 Markdown 记忆事实源、索引与游标。
+- **Host / Member 身份**：my-agent 运行时为每个委员注入 `MEMORY_AGENT_ID=my-agent:<memberId>` 与 JSON profile（`readAgents` 包含 Host `my-agent` 与自身，不能读其他委员的 `agent_private`）；Host 私有条目用 `agent_private` + `ownerAgentId=my-agent`，委员私有条目用 `agent_private` + `ownerAgentId=my-agent:<memberId>`，用户全局/项目共享/事件记忆仍由各自 Scope 区分。

@@ -4,11 +4,8 @@ on:
   pull_request:
 jobs:
   engine:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: engine

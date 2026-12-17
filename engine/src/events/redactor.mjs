@@ -88,14 +88,35 @@ export const DEFAULT_EXCLUDE_TOOLS = [
   /^memory_supersede$/i,
 ];
 
+// 默认最小化：没有任何内容类型默认开启；必须由 Access Profile（collectEvents）与逐类开关显式启用。
 export const DEFAULT_POLICY = {
+  captureSessionMeta: false,
+  captureUserMessages: false,
+  captureAssistantFinal: false,
+  captureToolCalls: false,
+  includeToolArgs: false,
+  includeToolResults: false,
+  excludeTools: DEFAULT_EXCLUDE_TOOLS,
+  extraSecrets: [],
+  retentionDays: null,
+};
+
+function envFlag(env, name) {
+  const raw = env?.[name];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return false;
+  const value = String(raw).trim().toLowerCase();
+  if (['0', 'false', 'off', 'no'].includes(value)) return false;
+  return ['1', 'true', 'on', 'yes'].includes(value);
+}
+
+export const LEGACY_EXTRACT_POLICY = {
+  ...DEFAULT_POLICY,
+  captureSessionMeta: true,
   captureUserMessages: true,
   captureAssistantFinal: true,
   captureToolCalls: true,
   includeToolArgs: true,
   includeToolResults: true,
-  excludeTools: DEFAULT_EXCLUDE_TOOLS,
-  extraSecrets: [],
 };
 
 export function normalizePolicy(policy = {}) {
@@ -117,9 +138,16 @@ export function envPolicyFromEnv(env = process.env) {
   const excludeTools = raw && raw.trim() !== ''
     ? raw.split(',').map((s) => s.trim()).filter(Boolean).map((s) => new RegExp(s, 'i'))
     : DEFAULT_EXCLUDE_TOOLS;
+  const retentionRaw = String(env.MEMORY_EVENT_RETENTION_DAYS ?? '').trim();
+  const retentionDays = retentionRaw === '' ? null : (Number.isFinite(Number(retentionRaw)) && Number(retentionRaw) > 0 ? Math.floor(Number(retentionRaw)) : null);
   return normalizePolicy({
     excludeTools,
-    includeToolArgs: env.MEMORY_EVENT_TOOL_ARGS !== '0',
-    includeToolResults: env.MEMORY_EVENT_TOOL_RESULTS !== '0',
+    captureSessionMeta: envFlag(env, 'MEMORY_EVENT_CAPTURE_SESSION_META'),
+    captureUserMessages: envFlag(env, 'MEMORY_EVENT_CAPTURE_USER'),
+    captureAssistantFinal: envFlag(env, 'MEMORY_EVENT_CAPTURE_ASSISTANT'),
+    captureToolCalls: envFlag(env, 'MEMORY_EVENT_CAPTURE_TOOLS'),
+    includeToolArgs: envFlag(env, 'MEMORY_EVENT_TOOL_ARGS'),
+    includeToolResults: envFlag(env, 'MEMORY_EVENT_TOOL_RESULTS'),
+    retentionDays,
   });
 }

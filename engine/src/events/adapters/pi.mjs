@@ -20,8 +20,8 @@ export function discover({ sessionsDir, workersDir, adapterOptions = {} } = {}) 
   }));
 }
 
-export function extract({ source, fromLine = 0, now = Date.now, staleMs = 10 * 60_000 } = {}) {
-  return extractEvents({ file: source.file, fromLine, relFile: source.source, now, staleMs });
+export function extract({ source, fromLine = 0, now = Date.now, staleMs = 10 * 60_000, policy } = {}) {
+  return extractEvents({ file: source.file, fromLine, relFile: source.source, now, staleMs, ...(policy ? { policy } : {}) });
 }
 
 export default { id, discover, extract };

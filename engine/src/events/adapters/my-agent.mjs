@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { sha256 } from '../../writer.mjs';
 import { normalizeEvent, filterEventByPolicy } from '../normalizer.mjs';
-import { normalizePolicy, envPolicyFromEnv } from '../redactor.mjs';
+import { normalizePolicy, LEGACY_EXTRACT_POLICY } from '../redactor.mjs';
 
 export const id = 'my-agent';
 const CONTENT_CAP = 20000;
@@ -61,7 +61,7 @@ export function discover({ myAgentHome = defaultMyAgentHome(), adapterOptions = 
 
 function lineHash(line) { return sha256(line); }
 
-export function extract({ source, fromLine = 0, now = Date.now, staleMs = 10 * 60_000, policy = envPolicyFromEnv() } = {}) {
+export function extract({ source, fromLine = 0, now = Date.now, staleMs = 10 * 60_000, policy = LEGACY_EXTRACT_POLICY } = {}) {
   const file = source.file;
   const rel = source.source;
   const buf = fs.readFileSync(file, 'utf8');
